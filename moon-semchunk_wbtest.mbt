@@ -77,9 +77,80 @@ test "join_parts: inserts single spaces" {
 }
 
 ///|
-test "is_abbreviation_context: only known abbreviations count" {
+test "is_abbreviation_context: known abbreviations and single initials" {
   assert_true(is_abbreviation_context("e"))
   assert_true(is_abbreviation_context("i"))
+  assert_true(is_abbreviation_context("U"))
   assert_true(is_abbreviation_context("Dr"))
   assert_true(!is_abbreviation_context("One"))
+}
+
+///|
+test "is_strict_abbreviation: titles vs sentence-final abbreviations" {
+  assert_true(is_strict_abbreviation("Dr"))
+  assert_true(is_strict_abbreviation("e.g"))
+  assert_true(!is_strict_abbreviation("U.S"))
+  assert_true(!is_strict_abbreviation("p.m"))
+  assert_true(!is_strict_abbreviation("etc"))
+  assert_true(!is_strict_abbreviation("Inc"))
+}
+
+///|
+test "is_initialism: dotted letter runs only" {
+  assert_true(is_initialism("U.S"))
+  assert_true(is_initialism("U.S.A"))
+  assert_true(is_initialism("a.m"))
+  assert_true(!is_initialism("One.Two"))
+  assert_true(!is_initialism("3.14"))
+  assert_true(!is_initialism("U"))
+}
+
+///|
+test "is_continuation_punctuation: comma and closing marks" {
+  assert_true(is_continuation_punctuation(','))
+  assert_true(is_continuation_punctuation(')'))
+  assert_true(!is_continuation_punctuation('.'))
+  assert_true(!is_continuation_punctuation('T'))
+}
+
+///|
+test "next_visible_index: skips whitespace and reports end" {
+  let chars = "Dr.  Smith".to_array()
+  assert_eq(next_visible_index(chars, 3), 5)
+  assert_eq(next_visible_index(chars, 10), 10)
+}
+
+///|
+test "is_boundary: abbreviation context decides the dot" {
+  let title = "Dr. Smith went home.".to_array()
+  assert_true(!is_boundary(title, 2, "Dr"))
+  let final_abbrev = "We bought apples, etc. Then we left.".to_array()
+  assert_true(is_boundary(final_abbrev, 21, "etc"))
+}
+
+///|
+test "has_content: rejects whitespace and punctuation-only text" {
+  assert_true(!has_content(""))
+  assert_true(!has_content("   "))
+  assert_true(!has_content("..."))
+  assert_true(!has_content("？！"))
+  assert_true(!has_content("…—"))
+  assert_true(has_content("3.14"))
+  assert_true(has_content("你好"))
+  assert_true(has_content("Hello!"))
+}
+
+///|
+test "joins_next_abbreviation: only chainable labels" {
+  assert_true(joins_next_abbreviation("Co"))
+  assert_true(joins_next_abbreviation("Ltd"))
+  assert_true(!joins_next_abbreviation("etc"))
+  assert_true(!joins_next_abbreviation("Dr"))
+}
+
+///|
+test "next_word_is_abbreviation: reads plain ASCII word" {
+  let chars = "Foo Co. Ltd. It".to_array()
+  assert_true(next_word_is_abbreviation(chars, 8))
+  assert_true(!next_word_is_abbreviation(chars, 13))
 }

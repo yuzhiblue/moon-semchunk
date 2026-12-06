@@ -31,12 +31,17 @@ pub(all) enum Threshold {
 /// Break text into sentences at sentence-ending punctuation.
 ///
 /// Supported terminators: `.`, `!`, `?`, `。`, `！`, `？`. The terminator is
-/// kept at the end of the sentence. Empty sentences are dropped.
+/// kept at the end of the sentence. Empty and punctuation-only sentences
+/// are dropped.
 ///
-/// Context rules avoid the three common false positives of naive splitters:
-/// a dot between digits is a decimal point (`3.14`), a dot after a known
-/// abbreviation before a capital is not a boundary (`Dr. Smith`), and a run
-/// of punctuation (`...`, `!!?`) is kept as one terminator.
+/// Context rules avoid the common false positives of naive splitters:
+/// a dot between digits is a decimal point (`3.14`), a dot inside an
+/// abbreviation or initialism (`Dr. Smith`, `e.g.`, `U.S.`) is not a
+/// boundary, and a run of punctuation (`...`, `!!?`) is kept as one
+/// terminator. A known abbreviation at a real sentence end (`etc.`,
+/// `Inc.`) still ends the sentence when the next word starts with a
+/// capital, so the following sentence is not absorbed into the previous
+/// topic.
 pub fn split_sentences(text : String) -> Array[String] {
   let out : Array[String] = []
   let chars = text.to_array()
@@ -47,19 +52,8 @@ pub fn split_sentences(text : String) -> Array[String] {
   while i < n {
     let ch = chars[i]
     if is_sentence_end(ch) {
-      let prev_digit = i > 0 && is_ascii_digit(chars[i - 1])
-      let next_alpha = i + 1 < n && is_ascii_alpha(chars[i + 1])
-      let next_digit = i + 1 < n && is_ascii_digit(chars[i + 1])
-      let next_space = i + 1 < n && chars[i + 1] == ' '
       let word = last_word.to_string()
-      let is_decimal = ch == '.' && prev_digit && next_digit
-      let is_inner_dot = ch == '.' &&
-        next_alpha &&
-        is_abbreviation_context(word)
-      let is_abbreviation = ch == '.' &&
-        next_space &&
-        is_known_abbreviation(word)
-      if !is_decimal && !is_inner_dot && !is_abbreviation {
+      if is_boundary(chars, i, word) {
         buf.write_char(ch)
         while i + 1 < n && is_sentence_end(chars[i + 1]) {
           i += 1
@@ -73,7 +67,7 @@ pub fn split_sentences(text : String) -> Array[String] {
       }
     }
     buf.write_char(ch)
-    if ch == ' ' {
+    if ch.is_whitespace() {
       last_word = StringBuilder()
     } else if is_ascii_alpha(ch) || is_ascii_digit(ch) || ch == '.' {
       last_word.write_char(ch)
@@ -82,6 +76,94 @@ pub fn split_sentences(text : String) -> Array[String] {
   }
   push_sentence(out, buf)
   out
+}
+
+///|
+/// Decide whether a sentence-ending character at `index` really ends a
+/// sentence. `word` is the ASCII word (including inner dots) immediately
+/// before it.
+fn is_boundary(chars : Array[Char], index : Int32, word : String) -> Bool {
+  let ch = chars[index]
+  let n = chars.length()
+  let has_next = index + 1 < n
+  let next = if has_next { chars[index + 1] } else { '\u{0000}' }
+  let prev_digit = index > 0 && is_ascii_digit(chars[index - 1])
+  let next_digit = has_next && is_ascii_digit(next)
+  let next_alpha = has_next && is_ascii_alpha(next)
+
+  if ch == '.' && prev_digit && next_digit {
+    return false
+  }
+  if ch == '.' && next_alpha && is_abbreviation_context(word) {
+    return false
+  }
+  if ch == '.' && is_known_abbreviation(word) {
+    let visible = next_visible_index(chars, index + 1)
+    if visible < n {
+      let c = chars[visible]
+      if is_ascii_digit(c) || is_continuation_punctuation(c) {
+        return false
+      }
+      if c.is_ascii_uppercase() {
+        if joins_next_abbreviation(word) &&
+          next_word_is_abbreviation(chars, visible) {
+          return false
+        }
+        return !is_strict_abbreviation(word)
+      }
+      if is_ascii_alpha(c) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Abbreviations that can be followed by another abbreviation in one
+/// sentence, e.g. `Co. Ltd.` or `No. 5`. Other abbreviations such as `etc.`
+/// are sentence-final and must break before a following title.
+fn joins_next_abbreviation(word : String) -> Bool {
+  match word {
+    "Co" | "Ltd" | "Inc" | "No" | "Fig" => true
+    _ => false
+  }
+}
+
+///|
+/// Read the ASCII word starting at `start` and check whether it is itself a
+/// known abbreviation, e.g. `Ltd` in `Co. Ltd.`.
+fn next_word_is_abbreviation(chars : Array[Char], start : Int32) -> Bool {
+  let n = chars.length()
+  let mut j = start
+  let buf = StringBuilder()
+  while j < n && (is_ascii_alpha(chars[j]) || is_ascii_digit(chars[j])) {
+    buf.write_char(chars[j])
+    j += 1
+  }
+  is_known_abbreviation(buf.to_string())
+}
+
+///|
+/// Punctuation that can follow an abbreviation inside a sentence, e.g.
+/// `e.g., a hammer` or `(Apple Inc.)`. It must not be read as a boundary.
+fn is_continuation_punctuation(ch : Char) -> Bool {
+  match ch {
+    ',' | ';' | ':' | ')' | ']' | '}' => true
+    _ => false
+  }
+}
+
+///|
+/// Index of the next non-whitespace character at or after `start`, or the
+/// array length when only whitespace remains.
+fn next_visible_index(chars : Array[Char], start : Int32) -> Int32 {
+  let n = chars.length()
+  let mut j = start
+  while j < n && chars[j].is_whitespace() {
+    j += 1
+  }
+  j
 }
 
 ///|
@@ -103,7 +185,35 @@ fn is_ascii_alpha(ch : Char) -> Bool {
 }
 
 ///|
+/// True for dotted initialisms such as `U.S`, `U.S.A` or `a.m`: single
+/// letters separated by dots, ending with a letter.
+fn is_initialism(word : String) -> Bool {
+  let chars = word.to_array()
+  if chars.length() < 3 {
+    return false
+  }
+  let mut expect_letter = true
+  for ch in chars {
+    if expect_letter {
+      if !is_ascii_alpha(ch) {
+        return false
+      }
+      expect_letter = false
+    } else {
+      if ch != '.' {
+        return false
+      }
+      expect_letter = true
+    }
+  }
+  !expect_letter
+}
+
+///|
 fn is_known_abbreviation(word : String) -> Bool {
+  if is_initialism(word) {
+    return true
+  }
   match word {
     "Dr"
     | "Mr"
@@ -132,24 +242,71 @@ fn is_known_abbreviation(word : String) -> Bool {
 }
 
 ///|
-/// A dot followed by a letter is an inner dot only inside (or directly
-/// after) a known abbreviation, e.g. `e.g` or `Dr.Smith`. Ordinary words
-/// such as `One.Two` stay splittable.
+/// Abbreviations that require a following proper noun or expression. A dot
+/// after one of these is not a boundary even when the next word starts with
+/// a capital (`Dr. Smith`, `e.g. Alice`). Other known abbreviations can end
+/// a sentence, so a capital after them starts a new one (`etc. Then`,
+/// `Inc. It`, `p.m. Then`, `U.S. Then`).
+fn is_strict_abbreviation(word : String) -> Bool {
+  match word {
+    "Dr"
+    | "Mr"
+    | "Mrs"
+    | "Ms"
+    | "Prof"
+    | "Sr"
+    | "Jr"
+    | "St"
+    | "vs"
+    | "e.g"
+    | "i.e" => true
+    _ => false
+  }
+}
+
+///|
+/// A dot followed by a letter is an inner dot inside a known abbreviation
+/// (`e.g`), an initialism (`U.S`) or a single initial (`e`, `U`). Ordinary
+/// words such as `One.Two` stay splittable.
 fn is_abbreviation_context(word : String) -> Bool {
   if is_known_abbreviation(word) {
     true
   } else {
-    match word {
-      "e" | "i" => true
-      _ => false
-    }
+    let chars = word.to_array()
+    chars.length() == 1 && is_ascii_alpha(chars[0])
   }
+}
+
+///|
+/// True when a fragment contains at least one letter, digit or other
+/// non-punctuation character. Pure punctuation runs carry no retrieval
+/// value and must not become sentences.
+fn has_content(s : String) -> Bool {
+  s.any(fn(ch) { !is_whitespace_or_punctuation(ch) })
+}
+
+///|
+/// Whitespace plus punctuation from the ASCII, general, CJK and fullwidth
+/// punctuation blocks. Everything else counts as sentence content.
+fn is_whitespace_or_punctuation(ch : Char) -> Bool {
+  if ch.is_whitespace() || ch.is_ascii_punctuation() || ch == '·' {
+    return true
+  }
+  let cp = ch.to_int()
+  (cp >= 0x2000 && cp <= 0x206F) ||
+  (cp >= 0x3000 && cp <= 0x303F) ||
+  (cp >= 0xFE10 && cp <= 0xFE1F) ||
+  (cp >= 0xFE30 && cp <= 0xFE4F) ||
+  (cp >= 0xFF01 && cp <= 0xFF0F) ||
+  (cp >= 0xFF1A && cp <= 0xFF20) ||
+  (cp >= 0xFF3B && cp <= 0xFF40) ||
+  (cp >= 0xFF5B && cp <= 0xFF65)
 }
 
 ///|
 fn push_sentence(out : Array[String], buf : StringBuilder) -> Unit {
   let s = buf.to_string().trim().to_owned()
-  if s.length() > 0 {
+  if has_content(s) {
     out.push(s)
   }
 }

@@ -437,3 +437,124 @@ test "chunk_with_options: size budget splits an oversized chunk" {
   assert_eq(chunks[1].text, "D. E.")
   assert_true(@moon-semchunk.chunks_well_formed(chunks))
 }
+
+///|
+test "split_sentences: sentence-final abbreviation ends the sentence" {
+  let got = @moon-semchunk.split_sentences(
+    "We bought apples, etc. Then we went home.",
+  )
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "We bought apples, etc.")
+  assert_eq(got[1], "Then we went home.")
+}
+
+///|
+test "split_sentences: company suffix at sentence end ends the sentence" {
+  let got = @moon-semchunk.split_sentences("Apple Inc. It is large.")
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "Apple Inc.")
+  assert_eq(got[1], "It is large.")
+}
+
+///|
+test "split_sentences: title abbreviation still keeps the name together" {
+  let got = @moon-semchunk.split_sentences("Dr. Smith went home. He was tired.")
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "Dr. Smith went home.")
+  assert_eq(got[1], "He was tired.")
+}
+
+///|
+test "split_sentences: initialism is not split into letters" {
+  let got = @moon-semchunk.split_sentences(
+    "The U.S. team won. They were happy.",
+  )
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "The U.S. team won.")
+  assert_eq(got[1], "They were happy.")
+}
+
+///|
+test "split_sentences: punctuation-only fragments are dropped" {
+  let got = @moon-semchunk.split_sentences("Hello. ... World!")
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "Hello.")
+  assert_eq(got[1], "World!")
+  assert_eq(@moon-semchunk.split_sentences("...").length(), 0)
+  assert_eq(@moon-semchunk.split_sentences("？！").length(), 0)
+}
+
+///|
+test "chunk: punctuation-only text produces no chunks" {
+  fn embed(_s : String) -> Array[Double] {
+    [1.0, 0.0]
+  }
+  let chunks = @moon-semchunk.chunk(
+    "...",
+    embed,
+    @moon-semchunk.Percentile(95.0),
+  )
+  assert_eq(chunks.length(), 0)
+}
+
+///|
+test "split_sentences: abbreviation before comma stays in one sentence" {
+  let got = @moon-semchunk.split_sentences("Use a tool, e.g., a hammer.")
+  assert_eq(got.length(), 1)
+  assert_eq(got[0], "Use a tool, e.g., a hammer.")
+}
+
+///|
+test "split_sentences: abbreviation before closing paren stays in one sentence" {
+  let got = @moon-semchunk.split_sentences("The company (Apple Inc.) is large.")
+  assert_eq(got.length(), 1)
+  assert_eq(got[0], "The company (Apple Inc.) is large.")
+}
+
+///|
+test "split_sentences: time abbreviation at sentence end breaks" {
+  let got = @moon-semchunk.split_sentences(
+    "The meeting ends at 5 p.m. Then we go.",
+  )
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "The meeting ends at 5 p.m.")
+  assert_eq(got[1], "Then we go.")
+}
+
+///|
+test "split_sentences: country initialism at sentence end breaks" {
+  let got = @moon-semchunk.split_sentences("He moved to the U.S. Then he left.")
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "He moved to the U.S.")
+  assert_eq(got[1], "Then he left.")
+}
+
+///|
+test "split_sentences: long initialism is not broken into letters" {
+  let got = @moon-semchunk.split_sentences(
+    "The U.S.A. team won. They were happy.",
+  )
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "The U.S.A. team won.")
+  assert_eq(got[1], "They were happy.")
+}
+
+///|
+test "split_sentences: consecutive company suffixes stay together" {
+  let got = @moon-semchunk.split_sentences(
+    "The firm is Foo Co. Ltd. It is old.",
+  )
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "The firm is Foo Co. Ltd.")
+  assert_eq(got[1], "It is old.")
+}
+
+///|
+test "split_sentences: sentence-final abbreviation breaks before a title" {
+  let got = @moon-semchunk.split_sentences(
+    "We bought apples, etc. Dr. Smith arrived.",
+  )
+  assert_eq(got.length(), 2)
+  assert_eq(got[0], "We bought apples, etc.")
+  assert_eq(got[1], "Dr. Smith arrived.")
+}
